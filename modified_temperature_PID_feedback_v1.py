@@ -114,7 +114,8 @@ start_voltage = 4.0
 output_3_voltage = 9
 
 SETPOINT = 130.0
-
+setpoint_step = 1.0       # °C per key press
+skip_ramp = False        # Keep the initial 20-minute ramp
 RAMP_TIME = 15 * 60       # 20 minutes in seconds
 
 initial_temperature = None
@@ -246,8 +247,9 @@ fig, ax = plt.subplots(figsize=(9, 5))
 line_temp, = ax.plot([], [], label="Temperature")
 # ADDED: out-of-loop temperature on the same temperature axis.
 line_out_of_loop, = ax.plot([], [], label="Out-of-loop temperature")
-ax.axhline(SETPOINT, linestyle="--", label="Setpoint")
-
+line_setpoint = ax.axhline(
+    SETPOINT, linestyle="--", label="Setpoint"
+)
 ax.set_xlabel("Time (s)")
 ax.set_ylabel("Temperature (°C)")
 ax.grid(True)
@@ -305,14 +307,16 @@ def update(frame):
     current_time = time.time()
     elapsed_time = current_time - start_time
 
-    ramp_elapsed = time.time() - ramp_start_time
+    if skip_ramp:
+        current_setpoint = SETPOINT
+    else:
+        ramp_elapsed = current_time - ramp_start_time
+        ramp_fraction = min(ramp_elapsed / RAMP_TIME, 1.0)
 
-    ramp_fraction = min(ramp_elapsed / RAMP_TIME, 1.0)
-
-    current_setpoint = (
-        initial_temperature
-        + ramp_fraction * (SETPOINT - initial_temperature)
-    )
+        current_setpoint = (
+            initial_temperature
+            + ramp_fraction * (SETPOINT - initial_temperature)
+        )
 
     # --------------------------------------------------------
     # PID
@@ -410,6 +414,8 @@ def on_key_press(event):
     global manual_voltage
     global integral
     global last_error
+    global SETPOINT
+    global skip_ramp
 
     if event.key == "p":
         ENABLE_PID = not ENABLE_PID
@@ -431,7 +437,21 @@ def on_key_press(event):
         manual_voltage = max(manual_voltage - voltage_step, 0.0)
         supply.write(f"VOLT {manual_voltage:.3f}")
         print(f"Manual voltage = {manual_voltage:.2f} V")
+        elif event.key in ("right", "left"):
+        change = setpoint_step if event.key == "right" else -setpoint_step
+        SETPOINT += change
 
+        # Apply the new target directly, including during the startup ramp.
+        skip_ramp = True
+
+        # Suppress a derivative kick on the next PID update.
+        pid_just_enabled = True
+
+        # Retain the integral that provides the steady heating voltage.
+        line_setpoint.set_ydata([SETPOINT, SETPOINT])
+        fig.canvas.draw_idle()
+
+        print(f"Setpoint = {SETPOINT:.2f} °C — ramp bypassed")
 fig.canvas.mpl_connect("key_press_event", on_key_press)
 
 # ============================================================
